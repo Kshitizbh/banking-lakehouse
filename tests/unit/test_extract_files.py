@@ -8,6 +8,7 @@ import pytest
 from moto import mock_aws
 import hashlib
 
+
 from ingestion.extract_files import (
     build_landing_key,
     is_already_ingested,
@@ -15,6 +16,7 @@ from ingestion.extract_files import (
     sha256_of_file,
     upload_with_marker,
     ingest_files,
+    marker_key,
 )
 
 def test_read_manifest_converts_paths_and_sizes(tmp_path: Path) -> None:
@@ -105,3 +107,6 @@ def test_file_with_wrong_hash_is_rejected_and_not_landed(s3: Any, tmp_path: Path
     counts = ingest_files(s3, "landing", data_dir, date(2026, 11, 30), "run1")
     assert counts["rejected"] == 1                         
     assert "Contents" not in s3.list_objects_v2(Bucket="landing")   # bucket is still empty
+
+def test_marker_key_is_hidden_from_query_engines() -> None:
+    assert marker_key("abc") == "_ingested/abc.json"

@@ -76,21 +76,10 @@ def make_s3_client() -> Any:
         config=Config(s3={"addressing_style": "path"}),
     )
 
-def marker_key(sha256: str) -> str:
-    """ Create an S3 client for SeaweedFS from environment variables."""
-    return boto3.client(
-        "s3",
-        endpoint_url=os.environ["S3_ENDPOINT"],
-        aws_access_key_id=os.environ["S3_ACCESS_KEY"],
-        aws_secret_access_key=os.environ["S3_SECRET_KEY"],
-        region_name = "us-east-1",
-        config=Config(s3={"addressing_style": "path"}),
-    )
 
 def marker_key(sha256: str) -> str:
-    """
-    Key of the marker object that records a file as ingested"""
-    return f"markers/{sha256}.json"
+    """Key of the marker object that records a file as ingested."""
+    return f"_ingested/{sha256}.json"
 
 def is_already_ingested(s3: Any, bucket: str, sha256: str) -> bool:
     """
