@@ -1,9 +1,19 @@
 from pathlib import Path
 from datetime import date
+from typing import Any
 
-from ingestion.extract_files import read_manifest
-from ingestion.extract_files import sha256_of_file
-from ingestion.extract_files import build_landing_key
+
+import boto3
+import pytest
+from moto import mock_aws
+
+from ingestion.extract_files import (
+    build_landing_key,
+    is_already_ingested,
+    read_manifest,
+    sha256_of_file,
+    upload_with_marker,
+)
 
 def test_read_manifest_converts_paths_and_sizes(tmp_path: Path) -> None:
     # 1. ARRANGE: create a tiny fake manifest in a temporary folder
@@ -39,3 +49,27 @@ def test_sha256_is_same_with_tiny_chunks(tmp_path: Path) -> None:
 def test_build_landing_key_uses_hive_style_partitions() -> None:
     key = build_landing_key("transactions", date(2026, 11, 25), "transactions_2026-01-01.csv")
     assert key == "source=transactions/ingestion_date=2026-11-25/transactions_2026-01-01.csv"
+
+@pytest.fixture
+def s3(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """A fake, empty S3 with a 'landing' bucket, for tests only."""
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "testing")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "testing")
+    with mock_aws():
+        client = boto3.client("s3", region_name="us-east-1")
+        client.create_bucket(Bucket="landing")
+        yield client
+
+
+def test_upload_writes_file_unchanges_and_marker(s3: Any, tmp_path: Path) -> None:
+    # 1. ARRANGE: create a tiny fake file to upload
+    f = tmp_path / "sample.txt"
+    f.write_bytes("a,b\n1,2\n".encode("utf-8"))
+    key = "source=x/ingestion_date=2026-11-25/t.txt"
+
+    assert is_already_ingested(s3, "landing", "abc") is False
+    upload_with_marker(s3, "landing", f, key, "abc")
+    assert is_already_ingested(s3, "landing", "abc") is True
+
+    landed = s3.get_object(Bucket="landing", Key=key)["Body"].read()
+    assert landed == f.read_bytes()   # landing = byte-for-byte the original
