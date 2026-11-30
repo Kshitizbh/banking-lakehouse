@@ -6,6 +6,7 @@ from typing import Any
 import boto3
 import pytest
 from moto import mock_aws
+import hashlib
 
 from ingestion.extract_files import (
     build_landing_key,
@@ -13,6 +14,7 @@ from ingestion.extract_files import (
     read_manifest,
     sha256_of_file,
     upload_with_marker,
+    ingest_files,
 )
 
 def test_read_manifest_converts_paths_and_sizes(tmp_path: Path) -> None:
@@ -73,3 +75,33 @@ def test_upload_writes_file_unchanges_and_marker(s3: Any, tmp_path: Path) -> Non
 
     landed = s3.get_object(Bucket="landing", Key=key)["Body"].read()
     assert landed == f.read_bytes()   # landing = byte-for-byte the original
+
+def make_fake_drop(tmp_path: Path, content: bytes, manifest_sha: str) -> Path:
+    """Create a fake drop folder with a manifest and one file, for testing. data/batch/transactions/t.csv plus a manifest that lists it."""
+    data_dir = tmp_path / "data"
+    folder = data_dir / "batch" / "transactions"
+    folder.mkdir(parents=True)
+    (folder / "t.csv").write_bytes(content)
+    (data_dir / "manifests").mkdir()
+    (data_dir / "manifests" / "source_manifest.csv").write_text(
+        f"relative_path,file_size_bytes,sha256,created_at\n"
+        f"batch/transactions/t.csv,{len(content)},{manifest_sha},2026-01-01T00:00:00+00:00\n"
+    )
+    return data_dir
+
+
+def test_second_run_skips_already_landed_files(s3: Any, tmp_path: Path) -> None:
+    content = b"id,amount\n1,10\n"
+    data_dir = make_fake_drop(tmp_path, content, hashlib.sha256(content).hexdigest())
+    # 1. ARRANGE: ingest the drop once
+    first = ingest_files(s3, "landing", data_dir, date(2026, 11, 30), "run1")
+    second = ingest_files(s3, "landing", data_dir, date(2026, 12, 1), "run2")
+    assert first == {"uploaded" : 1, "skipped" : 0, "rejected" : 0}
+    assert second == {"uploaded" : 0, "skipped" : 1, "rejected" : 0}
+
+def test_file_with_wrong_hash_is_rejected_and_not_landed(s3: Any, tmp_path: Path) -> None:
+    content = b"id,amount\n1,10\n"
+    data_dir = make_fake_drop(tmp_path, content, "0" * 64)   # manifest claims a different hash
+    counts = ingest_files(s3, "landing", data_dir, date(2026, 11, 30), "run1")
+    assert counts["rejected"] == 1                         
+    assert "Contents" not in s3.list_objects_v2(Bucket="landing")   # bucket is still empty
