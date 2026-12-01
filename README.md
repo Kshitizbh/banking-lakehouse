@@ -65,8 +65,11 @@ banking-lakehouse/
 ├── .env.example                # all settings, no secrets (copy to .env)
 ├── src/
 │   ├── common/log_config.py    # one shared logging setup
-│   └── ingestion/extract_files.py   # Stage 1: file-drop ingestion
-├── tests/unit/test_extract_files.py # 8 unit tests (fake S3 via moto)
+│   ├── ingestion/extract_files.py   # Stage 1: file-drop ingestion
+│   ├── producers/transaction_replay.py   # Stage 2: replay events into Redpanda (in progress)
+├── tests/unit/
+│   ├── test_extract_files.py   # 8 unit tests (fake S3 via moto)
+│   ├── test_transaction_replay.py
 ├── docs/journal/               # day-by-day learning log + interview Q&A
 └── data/                       # source dataset (git-ignored)
 ```
