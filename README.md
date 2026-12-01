@@ -49,6 +49,8 @@ flowchart LR
 | S3 client | boto3 (path-style addressing) | from `uv.lock` |
 | Testing | pytest + moto (fake S3) | from `uv.lock` |
 | Containers | Docker Compose | — |
+| Streaming broker | Redpanda (Kafka API) | v26.3.1 |
+| Kafka client | confluent-kafka | 2.16.2 |
 
 Planned: Redpanda (Kafka API), Postgres, Apache Iceberg, Spark, dbt + Trino, Airflow, Streamlit.
 
@@ -83,12 +85,15 @@ uv sync                           # create .venv and install dependencies
 # put the dataset in ./data (see "Dataset" below)
 
 docker compose up -d              # start SeaweedFS
+docker compose exec redpanda rpk topic create banking.transactions.raw -p 3 -r 1   # first time only
 uv run pytest -v                  # run unit tests (no Docker needed)
 PYTHONPATH=src uv run python -m ingestion.extract_files   # land the daily files
 ```
 
 - S3 API: `http://localhost:8333`
 - SeaweedFS admin UI: `http://localhost:12535` (bound to localhost only)
+- Kafka API: `localhost:19092` (containers use `redpanda:9092`)
+
 
 ---
 
@@ -144,7 +149,7 @@ data/
 
 - [x] **Stage 0**: project setup (uv, `.env`, `.gitignore`, Git)
 - [x] **Stage 1**: file-drop ingestion → SeaweedFS landing (tag `stage-1`)
-- [ ] **Stage 2**: Redpanda + JSONL replay producer → `banking.transactions.raw`
+- [ ] **Stage 2**: Redpanda + JSONL replay producer → `banking.transactions.raw` (2a broker + topic ✅, 2b producer 🚧) 
 - [ ] **Stage 3**: Postgres `core_banking` + incremental (watermark) extract
 - [ ] Iceberg Bronze tables (batch + streaming)
 - [ ] Silver: cleaning, dedupe, SCD2, DLQ, watermarks
