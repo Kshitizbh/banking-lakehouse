@@ -128,3 +128,9 @@ Silver. Bronze keeps exactly what arrived, and the producer simulates the source
 **Q32. What are the two kinds of "late data"?**
 1) Late in event time: an event arrives a few minutes after newer ones because of network delays. Spark's watermark handles this.
 2) Late by business date: a transaction from Jan 1 whose event is emitted on Jan 3 (delayed posting). Its event_ts is current, so streaming doesn't drop it, but the Jan 1 daily totals in Gold must be recalculated. In my data ~4% of events are 1–2 days late this way; I proved it by matching the date inside transaction_id to the file date.
+
+**Q33. Why does the producer send the original `raw` line instead of `json.dumps(record)`?**
+`json.dumps` rewrites the data: it changes spacing, and numbers can change too (`20.60` becomes `20.6`). Audits and hash checks downstream need the exact bytes the source sent, so the producer forwards the original line untouched. It's the same principle as the landing layer never cleaning files.
+
+**Q34. How do you know a unit test is actually useful?**
+Make it fail on purpose. Temporarily break the code (for example, use `raw = json.dumps(record)` instead of `raw = line`) and check that the test fails; then put the code back. A test that can't fail tests nothing. In my case, the "keep the original line" test only became meaningful once its input had odd spacing, because the wrong code would change it and the right code wouldn't.
