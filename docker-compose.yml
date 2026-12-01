@@ -17,5 +17,33 @@ services:
     mem_limit: 512m                       # protects your laptop
     restart: unless-stopped
 
+  redpanda:
+    image: docker.redpanda.com/redpandadata/redpanda:v26.3.1  #pinned version
+    container_name: redpanda
+    command:
+      - redpanda
+      - start
+      - --kafka-addr internal://0.0.0.0:9092,external://0.0.0.0:19092
+      - --advertise-kafka-addr internal://redpanda:9092,external://localhost:19092
+      - --mode dev-container          # laptop-friendly settings 
+      - --smp 1                       # use 1 CPU core
+      - --memory 1G                   # Redpanda's own memory budget
+      - --default-log-level=warn
+    ports:
+      - "19092:19092"                 # Kafka API (for your apps) Python
+      - "127.0.0.1:19644:9644"        # Redpanda Admin API (for debugging)
+    volumes:
+      - redpanda_data:/var/lib/redpanda/data
+    mem_limit: 2g                       # protects your laptop
+    healthcheck:
+      test: ["CMD-SHELL", "rpk cluster health | grep -E 'Healthy:.+true' || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+
+
 volumes:
   seaweed_data:
+  redpanda_data:
