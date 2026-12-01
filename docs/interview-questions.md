@@ -121,3 +121,10 @@ Here is why each layer handles duplicates that way:<br>
 - **Why not the Producer?** The producer mimics a real-world upstream payment system, where network retries naturally create duplicate events (at-least-once delivery). Filtering at the producer masks real system behavior and prevents your pipeline from proving it can handle duplicates safely.<br>
 - **Why not Bronze?** Bronze follows the "landing never cleans" rule. It captures an exact, unedited copy of raw incoming data—including duplicates—so you have a complete audit trail to debug upstream retry bugs or replay data if your deduplication logic ever has a bug.<br>
 - **Why Silver?** Silver is the cleansed and conformed layer. Using a unique identifier (like transaction_id or a row hash) alongside Spark's dropDuplicates() or a SQL MERGE / ROW_NUMBER() window function, Silver guarantees that downstream analytics and fraud reports count every valid transaction exactly once.
+
+**Q30. Which layer removes duplicate events, and why do duplicates happen?**
+Silver. Bronze keeps exactly what arrived, and the producer simulates the source, which really does send duplicates. They happen because of at-least-once delivery: a producer retries after a timeout even though the first send had succeeded. Silver keeps one row per event_id.
+
+**Q31. What are the two kinds of "late data"?**
+1) Late in event time: an event arrives a few minutes after newer ones because of network delays. Spark's watermark handles this.
+2) Late by business date: a transaction from Jan 1 whose event is emitted on Jan 3 (delayed posting). Its event_ts is current, so streaming doesn't drop it, but the Jan 1 daily totals in Gold must be recalculated. In my data ~4% of events are 1–2 days late this way; I proved it by matching the date inside transaction_id to the file date.
