@@ -91,3 +91,26 @@ Messages with the same key always go to the same partition, so they stay in orde
 
 **Q25. What key do you use for a line that cannot be parsed?**
 `None` (no key), because the producer cannot read an `account_id` from it. Kafka then spreads keyless messages across partitions, which is fine: invalid events go to the DLQ and do not need ordering.
+
+**Q26. Why does Redpanda need two listeners (9092 and 19092)?**
+When a client connects, the broker replies with the address to use from then on (the *advertised* address). Containers and my laptop need different addresses:
+- `internal :9092` → advertises `redpanda:9092`, the Docker service name, for other containers (Spark, Airflow).
+- `external :19092` → advertises `localhost:19092`, for Python scripts running on my laptop.
+With only one listener, one side gets an address it can't reach. The classic symptom: the first connection works, then the client times out because it can't resolve `redpanda` from the laptop.
+
+**Q27. After you consume a message, is it removed from the topic?**
+No. A Kafka/Redpanda topic is an append-only log. Messages stay until the retention period ends (7 days by default here), whether or not anyone has read them. Each message has an **offset**, its position number in the partition (0, 1, 2…). A consumer group remembers ("commits") the next offset it will read, so:
+- many consumers can read the same data independently, at their own pace;
+- a consumer can **replay** old events by resetting its offset.
+(Kafka is a buffer, not a database: after retention the data is deleted, so streams must also be written to durable storage like Bronze.)
+
+**Q28. With 3 partitions and key `ACC123`, where do all of `ACC123`'s messages go, and why does that matter for fraud rules?**
+All to the **same partition**, because Kafka picks the partition as `hash(key) % number_of_partitions` (murmur2 hash), which always gives the same result for the same key. Order is only guaranteed **within** a partition, so:
+- a rule like "5 failed payments on one account within 2 minutes" sees that account's events in the right order;
+- they're handled by the same consumer task, which holds that account's state.
+That's why the key is `account_id`, not `transaction_id` (unique per event, so it would scatter one account across partitions). Caveat: adding partitions later changes `hash % N`, so keys move. Choose the partition count carefully up front.
+
+**Q29. Malformed lines have no timestamp. Where do they go if you replay events in time order?**
+One idea is to give each malformed line the timestamp of the valid line before it ("neighbour inheritance") and then sort. The problem: it invents a timeline. If a bug produced a burst of bad events during an outage, spreading them across the day hides when the failure really happened.
+My design: replay day by day; within a day sort the good events by `event_ts`; insert the malformed lines at **random positions with a fixed random seed**, so every replay is identical and testable; pace the replay by **message rate**, not timestamp gaps.
+Before choosing, I **profiled the data**: 6,750 events/day, ~50% out of order versus the previous line (a shuffled file, not real arrival order), 259 events from other days (kept as genuine late arrivals for watermark testing) and 70 duplicate IDs (kept for Silver's dedupe). The lesson: profile the data before designing.
