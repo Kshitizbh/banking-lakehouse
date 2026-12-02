@@ -29,3 +29,18 @@ def load_events(streaming_dir: Path) -> list[Event]:
                 events.append(Event(event_ts=ts, raw=line))
     events.sort(key=lambda e: e.event_ts)
     return events
+
+
+def message_key(raw: str) -> str:
+    """
+    Return a key for the given raw event line.
+    The key is used to ensure that events with the same key are sent to the same partition in Redpanda.
+    """
+    try:
+        record = json.loads(raw)
+    except json.JSONDecodeError:
+        return None
+    account_id = record.get("account_id") if isinstance(record, dict) else None
+    if not account_id:
+        return None
+    return str(account_id).encode("utf-8")

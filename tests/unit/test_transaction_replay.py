@@ -1,7 +1,9 @@
+import pytest
 import json
 from pathlib import Path
 
-from producers.transaction_replay import load_events 
+from producers.transaction_replay import load_events, message_key
+
 
 def write_jsonl(path: Path, lines: list[str]) -> None:
     """Helper function to write a list of lines to a JSONL file.""" 
@@ -32,3 +34,18 @@ def test_load_events_keep_original_line_unchanged(tmp_path: Path) -> None:
     line = '{"event_id": "x",   "event_ts": "2026-01-01T10:00:00"}'  #odd spacing on purpose
     write_jsonl(tmp_path/ "transaction_events_2026-01-01.jsonl", [line])
     assert load_events(tmp_path)[0].raw == line
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ('{"event_id": "e1", "account_id": "ACC0000002934"}', b"ACC0000002934"),
+        ("{this is not valid json}", None),
+        ('{"event_id": "bad-1", "transaction_id": null, "amount": "not-a-number"}', None),
+        ('{"event_id": "e2", "account_id": null}', None),
+        ("[1,2,3]", None),
+    ],
+)
+def test_message_key(raw: str, expected: bytes | None) -> None:
+    """Test that message_key returns the correct key for valid events and None for invalid events."""
+    assert message_key(raw) == expected
