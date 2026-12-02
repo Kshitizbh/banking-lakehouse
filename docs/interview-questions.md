@@ -134,3 +134,7 @@ Silver. Bronze keeps exactly what arrived, and the producer simulates the source
 
 **Q34. How do you know a unit test is actually useful?**
 Make it fail on purpose. Temporarily break the code (for example, use `raw = json.dumps(record)` instead of `raw = line`) and check that the test fails; then put the code back. A test that can't fail tests nothing. In my case, the "keep the original line" test only became meaningful once its input had odd spacing, because the wrong code would change it and the right code wouldn't.
+
+**Q35. Why use a fixed random seed in a data replay tool? What would go wrong without one?** every run is different, so a test can pass once and fail the next time, you can't reproduce a bug someone reports, and you can't compare two runs fairly. With a seed, "random" becomes the same random, every time.
+
+**Q36. Why does message_key() return None instead of raising an error?**  One bad record must not stop the whole stream. Bad data is expected, so it's passed on for the pipeline to quarantine (DLQ). But system failures (e.g. Redpanda down) should stop the producer loudly: handle expected data problems, fail fast on system problems.

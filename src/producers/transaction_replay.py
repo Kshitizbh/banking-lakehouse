@@ -1,8 +1,10 @@
 """Reply recorded transaction events into Redpanda in realistic order. """
 import json
+import random
 from datetime import datetime
 from pathlib import Path
 from typing import NamedTuple
+from datetime import date, datetime, time, timedelta
 
 class Event(NamedTuple):
     """One good event: its timestamp (for ordering) and the original line (sent unchanged)"""
@@ -44,3 +46,35 @@ def message_key(raw: str) -> str:
     if not account_id:
         return None
     return str(account_id).encode("utf-8")
+
+class ReplayItem(NamedTuple):
+    """One event to be sent to Redpanda, with its key and the original line (sent unchanged)"""
+    arrival_ts: datetime
+    raw: str
+
+def load_malformed(streaming_dir: Path) -> dict[date, list[str]]:
+    """
+    Load all malformed events from the given directory, parse them, and return a dictionary of date to list of raw lines.
+    Read every malformed_events_*.jsonl file in the directory and return all events grouped by date.
+    The original line is kept unchanged, so the producer sends exactly what the source wrote.
+    """
+    by_day: dict[date, list[str]] = {}
+    for file_path in sorted(streaming_dir.glob("malformed_events_*.jsonl")):
+        day = date.fromisoformat(file_path.stem.split("_")[-1])    
+        with file_path.open(encoding="utf-8") as f:
+            by_day[day] = [line.rstrip("\n") for line in f if line.strip()]
+    return by_day
+
+
+def schedule_malformed(by_day: dict[date, list[str]], rng: random.Random) -> list[ReplayItem]:
+    """
+    Schedule the malformed events to be sent to Redpanda in a realistic order.
+    The events are scheduled to arrive at random times within the day they were recorded.
+    """
+    items: list[ReplayItem] = []
+    for day, lines in sorted(by_day.items()):
+        start = datetime.combine(day, time.min)                        # 00:00:00 that day
+        for raw in lines:
+            offset = timedelta(seconds=rng.uniform(0, 86399))           # BLANK 2
+            items.append(ReplayItem(arrival_ts=start + offset, raw=raw))
+    return items

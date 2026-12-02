@@ -1,8 +1,15 @@
 import pytest
+import random
+from datetime import date
 import json
 from pathlib import Path
 
-from producers.transaction_replay import load_events, message_key
+from producers.transaction_replay import (
+    load_events, 
+    message_key, 
+    load_malformed, 
+    schedule_malformed,
+)
 
 
 def write_jsonl(path: Path, lines: list[str]) -> None:
@@ -49,3 +56,26 @@ def test_load_events_keep_original_line_unchanged(tmp_path: Path) -> None:
 def test_message_key(raw: str, expected: bytes | None) -> None:
     """Test that message_key returns the correct key for valid events and None for invalid events."""
     assert message_key(raw) == expected
+
+def test_load_malformed_groups_lines_by_file_day(tmp_path: Path) -> None:
+    write_jsonl(tmp_path / "malformed_events_2026-01-01.jsonl", ["{bad 1}", "{bad 2}"])
+    write_jsonl(tmp_path / "malformed_events_2026-01-02.jsonl", ["{bad 3}"])
+    write_jsonl(tmp_path / "transaction_events_2026-01-01.jsonl",
+                ['{"event_id": "a", "event_ts": "2026-01-01T09:00:00"}'])   # must be ignored
+
+    
+
+    by_day = load_malformed(tmp_path)
+    assert by_day == {date(2026, 1, 1): ["{bad 1}", "{bad 2}"], date(2026, 1, 2): ["{bad 3}"]}
+
+def test_schedule_malformed_stays_in_its_day_and_is_reproducible() -> None:
+    by_day = {date(2026, 1, 1): ["{bad 1}", "{bad 2}"], date(2026, 1, 2): ["{bad 3}"]}
+    expected_day = {"{bad 1}": date(2026, 1, 1), "{bad 2}": date(2026, 1, 1), "{bad 3}": date(2026, 1, 2)}
+
+    first = schedule_malformed(by_day, random.Random(42))
+    second = schedule_malformed(by_day, random.Random(42))
+
+    assert first == second      # same seed -> identical schedule
+    assert len(first) == 3      
+    for item in first:
+        assert item.arrival_ts.date() == expected_day[item.raw]     # each stays in its own day
