@@ -78,3 +78,33 @@ def schedule_malformed(by_day: dict[date, list[str]], rng: random.Random) -> lis
             offset = timedelta(seconds=rng.uniform(0, 86399))           # BLANK 2
             items.append(ReplayItem(arrival_ts=start + offset, raw=raw))
     return items
+
+def schedule_events(events: list[Event], jitter_fraction: float, max_jitter: timedelta, rng: random.Random) -> list[ReplayItem]:
+    """
+    Schedule the events to be sent to Redpanda in a realistic order.
+    The events are scheduled to arrive at random times within a jitter window around their original timestamp.
+
+    Give each good event an arrival time: its event_ts, plus a random delay for a small fraction.
+    """
+    items: list[ReplayItem] = []
+    for event in events:
+        arrival = event.event_ts
+        if rng.random() < jitter_fraction:
+            arrival += timedelta(seconds=rng.uniform(0, max_jitter.total_seconds()))
+        items.append(ReplayItem(arrival_ts=arrival, raw=event.raw))
+    return items
+
+def build_replay(events: list[Event], malformed_by_day: dict[date, list[str]], jitter_fraction: float, max_jitter: timedelta, seed: int) -> list[ReplayItem]:
+    """
+    Build a replay schedule for all events and malformed events.
+    The events are scheduled to arrive at random times within a jitter window around their original timestamp.
+    The malformed events are scheduled to arrive at random times within the day they were recorded.
+
+    Build the final send order: good events (with jitter) + malformed lines, sorted by arrival time.
+    """
+    rng = random.Random(seed)
+    items = schedule_events(events, jitter_fraction, max_jitter, rng) + schedule_malformed(malformed_by_day, rng)
+    items.sort(key=lambda item: item.arrival_ts)
+    return items
+
+    

@@ -4,11 +4,15 @@ from datetime import date
 import json
 from pathlib import Path
 
+from datetime import date, datetime, timedelta
+
 from producers.transaction_replay import (
     load_events, 
     message_key, 
     load_malformed, 
     schedule_malformed,
+    Event,
+    build_replay,
 )
 
 
@@ -79,3 +83,30 @@ def test_schedule_malformed_stays_in_its_day_and_is_reproducible() -> None:
     assert len(first) == 3      
     for item in first:
         assert item.arrival_ts.date() == expected_day[item.raw]     # each stays in its own day
+
+def test_build_replay_without_jitter_keeps_timme_order_and_places_malformed_in_its_Day() -> None:
+    events = [
+        Event(datetime(2026, 1, 1, 9, 0), "a"),
+        Event(datetime(2026, 1, 1, 18, 0), "b"),
+        Event(datetime(2026, 1, 2, 9, 0), "c"),
+    ]
+    malformed = {date(2026, 1, 2): ["{bad}"]}
+
+    items = build_replay(events, malformed, jitter_fraction=0.0, max_jitter=timedelta(minutes=5), seed= 42)
+    raws = [item.raw for item in items]
+
+    assert raws[:2] == ["a", "b"]      # first two are the good events from day 1
+    assert len(raws) == 4
+    assert raws.index("{bad}") > raws.index("b")   # the malformed event from day 2 comes after the good event from day 2
+
+def test_jitter_delays_by_at_most_max_and_its_reproducible() -> None:
+    events = [Event(datetime(2026, 1, 1, 9, 0), "a"), Event(datetime(2026, 1, 1, 9, 1), "b")]
+
+    first = build_replay(events, {}, jitter_fraction=1.0, max_jitter=timedelta(minutes=5), seed=7)
+    second = build_replay(events, {}, jitter_fraction=1.0, max_jitter=timedelta(minutes=5), seed=7)
+
+    assert first == second      # same seed -> identical schedule
+    original = {e.raw: e.event_ts for e in events}
+    for item in first:
+        delay = item.arrival_ts - original[item.raw]
+        assert timedelta(0) <= delay <= timedelta(minutes=5)
