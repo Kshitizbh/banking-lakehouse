@@ -138,3 +138,6 @@ Make it fail on purpose. Temporarily break the code (for example, use `raw = jso
 **Q35. Why use a fixed random seed in a data replay tool? What would go wrong without one?** every run is different, so a test can pass once and fail the next time, you can't reproduce a bug someone reports, and you can't compare two runs fairly. With a seed, "random" becomes the same random, every time.
 
 **Q36. Why does message_key() return None instead of raising an error?**  One bad record must not stop the whole stream. Bad data is expected, so it's passed on for the pipeline to quarantine (DLQ). But system failures (e.g. Redpanda down) should stop the producer loudly: handle expected data problems, fail fast on system problems.
+
+**Q37. If 2% of events can arrive up to 5 minutes late, why must Spark's watermark be at least 5 minutes? What happens to those events if the watermark is shorter, say 1 minute?** <br>
+ Watermark = latest event time seen − threshold. Spark keeps window state open until the watermark passes; events older than the watermark are dropped. With a 1-minute watermark, events 1–5 minutes late are lost. Trade-off: a longer watermark means more state in memory and later final results, so size it to the real lateness. Late-by-business-date events (1–2 days) aren't affected, because their event_ts is current.
