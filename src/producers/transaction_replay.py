@@ -4,7 +4,14 @@ import random
 from datetime import datetime
 from pathlib import Path
 from typing import NamedTuple
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, timedelta
+
+import logging
+import time
+from typing import Any
+from confluent_kafka import Producer
+
+logger = logging.getLogger(__name__)
 
 class Event(NamedTuple):
     """One good event: its timestamp (for ordering) and the original line (sent unchanged)"""
@@ -73,7 +80,7 @@ def schedule_malformed(by_day: dict[date, list[str]], rng: random.Random) -> lis
     """
     items: list[ReplayItem] = []
     for day, lines in sorted(by_day.items()):
-        start = datetime.combine(day, time.min)                        # 00:00:00 that day
+        start = datetime.combine(day, datetime.min.time())        # 00:00:00 that day
         for raw in lines:
             offset = timedelta(seconds=rng.uniform(0, 86399))           # BLANK 2
             items.append(ReplayItem(arrival_ts=start + offset, raw=raw))
@@ -106,5 +113,51 @@ def build_replay(events: list[Event], malformed_by_day: dict[date, list[str]], j
     items = schedule_events(events, jitter_fraction, max_jitter, rng) + schedule_malformed(malformed_by_day, rng)
     items.sort(key=lambda item: item.arrival_ts)
     return items
+
+
+def make_producer(bootstrap_servers: str) -> Producer:
+    """Kafka producer that waits for safe storage and never duplicates on retry."""
+    return Producer({
+        "bootstrap.servers": bootstrap_servers,
+        "acks": "all",                 # confirmed only once safely stored
+        "enable.idempotence": True,    # retries can't create duplicates in the topic
+        "linger.ms": 20,               # wait up to 20 ms to group messages into batches (faster)
+    })
+
+def send_replay(producer: Any, topic: str, items: list[ReplayItem], rate: float | None) -> dict[str, int]:
+    """
+    Send the replay items to Redpanda at the given rate.
+    If rate is None, send as fast as possible.
+    Send every item in order; return how many were sent, delieverd and failed.
+    """
+    counts = {"sent": 0, "delivered": 0, "failed": 0}
+
+    def on_Delivery(err: Any, msg: Any) -> None:
+        """ Called by the Kafka client when the broker confirms (or rejects) a message"""
+        if err is not None:
+            counts["failed"] += 1
+            logger.error("event=delivery_failed error=%s", err)
+        else:
+            counts["delivered"] += 1
+    started = time.monotonic()
+    for item in items:
+        key = message_key(item.raw)
+        value = item.raw.encode("utf-8")
+        try: 
+            producer.produce(topic, value=value, key=key, on_delivery=on_Delivery)
+        except BufferError as e:
+            producer.poll(1)  # Wait for the producer to free up space in the buffer
+            producer.produce(topic, value=value, key=key, on_delivery=on_Delivery)
+        counts["sent"] += 1
+        producer.poll(0)  # Trigger delivery callbacks
+
+        if rate:
+            ahead = counts["sent"] / rate - (time.monotonic() - started)
+            if ahead > 0:
+                time.sleep(ahead)
+
+    producer.flush()  # Wait for all messages to be delivered
+    return counts
+    
 
     

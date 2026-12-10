@@ -126,8 +126,8 @@ Here is why each layer handles duplicates that way:<br>
 Silver. Bronze keeps exactly what arrived, and the producer simulates the source, which really does send duplicates. They happen because of at-least-once delivery: a producer retries after a timeout even though the first send had succeeded. Silver keeps one row per event_id.
 
 **Q32. What are the two kinds of "late data"?**
-1) Late in event time: an event arrives a few minutes after newer ones because of network delays. Spark's watermark handles this.
-2) Late by business date: a transaction from Jan 1 whose event is emitted on Jan 3 (delayed posting). Its event_ts is current, so streaming doesn't drop it, but the Jan 1 daily totals in Gold must be recalculated. In my data ~4% of events are 1–2 days late this way; I proved it by matching the date inside transaction_id to the file date.
+- Late in event time: an event arrives a few minutes after newer ones because of network delays. Spark's watermark handles this.
+- Late by business date: a transaction from Jan 1 whose event is emitted on Jan 3 (delayed posting). Its event_ts is current, so streaming doesn't drop it, but the Jan 1 daily totals in Gold must be recalculated. In my data ~4% of events are 1–2 days late this way; I proved it by matching the date inside transaction_id to the file date.
 
 **Q33. Why does the producer send the original `raw` line instead of `json.dumps(record)`?**
 `json.dumps` rewrites the data: it changes spacing, and numbers can change too (`20.60` becomes `20.6`). Audits and hash checks downstream need the exact bytes the source sent, so the producer forwards the original line untouched. It's the same principle as the landing layer never cleaning files.
@@ -141,3 +141,9 @@ Make it fail on purpose. Temporarily break the code (for example, use `raw = jso
 
 **Q37. If 2% of events can arrive up to 5 minutes late, why must Spark's watermark be at least 5 minutes? What happens to those events if the watermark is shorter, say 1 minute?** <br>
  Watermark = latest event time seen − threshold. Spark keeps window state open until the watermark passes; events older than the watermark are dropped. With a 1-minute watermark, events 1–5 minutes late are lost. Trade-off: a longer watermark means more state in memory and later final results, so size it to the real lateness. Late-by-business-date events (1–2 days) aren't affected, because their event_ts is current.
+
+**Q38. What is producer idempotence, and what does it not solve?** <br>
+In general, idempotent means doing something twice gives the same result as doing it once. My project uses it in two places:<br>
+- Idempotent pipeline (Stage 1): rerunning the file ingestion skips files already landed (SHA-256 markers), so there are no duplicates.
+- Idempotent producer (Stage 2, enable.idempotence=True): each message gets a producer ID and a sequence number. If a send times out and the producer retries, the broker sees it already has that sequence number and ignores the repeat. So network retries can't create duplicates in the topic.<br>
+What it doesn't solve: duplicates that are real separate sends, like the 70 exact-copy events per day in my source data. To the broker they're new messages, so they reach the topic, and Silver removes them by event_id. It also doesn't fix bad data or logic bugs upstream.

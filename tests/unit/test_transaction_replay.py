@@ -3,6 +3,7 @@ import random
 from datetime import date
 import json
 from pathlib import Path
+from typing import Any
 
 from datetime import date, datetime, timedelta
 
@@ -13,6 +14,8 @@ from producers.transaction_replay import (
     schedule_malformed,
     Event,
     build_replay,
+    ReplayItem,
+    send_replay,
 )
 
 
@@ -110,3 +113,55 @@ def test_jitter_delays_by_at_most_max_and_its_reproducible() -> None:
     for item in first:
         delay = item.arrival_ts - original[item.raw]
         assert timedelta(0) <= delay <= timedelta(minutes=5)
+
+
+class FakeProducer:
+    """ Stands in for confluent_kafka.Producer: records messages and confirms them on poll."""
+
+    def __init__(self, fail_values: frozenset[bytes] = frozenset()) -> None:
+        self.messages: list[tuple[str, bytes | None, bytes]] = []
+        self._pending: list[tuple[bytes, Any]] = []
+        self.fail_values = fail_values
+
+    def produce(self, topic: str, value:bytes, key: bytes | None, on_delivery: Any) -> None:
+        self.messages.append((topic, key, value))
+        self._pending.append((value, on_delivery))
+
+    def poll(self, timeout: float = 0) -> int:
+        for value, callback in self._pending:
+            callback("broker said no" if value in self.fail_values else None, None)
+        self._pending.clear()
+        return 0
+
+    def flush(self, timeout: float | None = None) -> int:
+        self.poll()
+    
+def test_send_replay_sends_in_order_with_keys() -> None:
+    items = [
+        ReplayItem(datetime(2026, 1, 1, 9, 0), '{"account_id": "ACC1"}'),
+        ReplayItem(datetime(2026, 1, 1, 9, 5), '{bad}'),
+    ]
+    fake = FakeProducer()
+
+    counts = send_replay(fake, "raw", items, rate=None)
+
+    assert counts == {"sent": 2, "delivered": 2, "failed": 0}
+    assert fake.messages == [
+        ("raw", b"ACC1", b'{"account_id": "ACC1"}'),
+        ("raw", None, b"{bad}"),    
+    ]
+
+def test_send_replay_counts_failed_deliveries() -> None:
+    items = [
+        ReplayItem(datetime(2026, 1, 1, 9, 0), '{"account_id": "ACC1"}'),
+        ReplayItem(datetime(2026, 1, 1, 9, 5), '{bad}'),
+    ]
+    fake = FakeProducer(fail_values=frozenset({b"{bad}"}))
+
+    counts = send_replay(fake, "raw", items, rate=None)
+
+    assert counts == {"sent": 2, "delivered": 1, "failed": 1}
+
+
+
+        
