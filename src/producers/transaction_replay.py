@@ -6,6 +6,11 @@ from pathlib import Path
 from typing import NamedTuple
 from datetime import date, datetime, timedelta
 
+import os
+import uuid
+from dotenv import load_dotenv
+from common.log_config import setup_logging
+
 import logging
 import time
 from typing import Any
@@ -158,6 +163,41 @@ def send_replay(producer: Any, topic: str, items: list[ReplayItem], rate: float 
 
     producer.flush()  # Wait for all messages to be delivered
     return counts
+
+
+def main() -> int:
+    """ Entry point: build the replay playlist from data/streaming and send it to Redpanda. """
+    load_dotenv()
+    setup_logging()
+    run_id = uuid.uuid4().hex[:8]
+    streaming_dir = Path(os.environ["DATA_DIR"]) / "streaming"
+    topic = os.environ["RAW_TOPIC"]
+    rate = float(os.getenv("REPLAY_RATE", "2000"))
+    seed = int(os.getenv("REPLAY_SEED", "42"))
+    jitter_fraction = float(os.getenv("REPLAY_JITTER_FRACTION", "0.02"))
+    max_jitter = timedelta(minutes=float(os.getenv("REPLAY_MAX_JITTER_MINUTES", "5")))
+    logger.info("run_id=%s event=replay_started topic=%s rate=%s seed=%s", run_id, topic, rate, seed)
+
+    events = load_events(streaming_dir)
+    malformed = load_malformed(streaming_dir)
+    if not events and not malformed:
+        logger.error("run_id=%s event=replay_aborted reason=no_events_found dir=%s", run_id, streaming_dir)
+        return 1
+
+    items = build_replay(events, malformed, jitter_fraction, max_jitter, seed)
+    logger.info("run_id=%s event=playlist_built events=%d malformed=%d total=%d", run_id, len(events), sum(len(v) for v in malformed.values()), len(items))
+
+    started = time.monotonic()
+    producer = make_producer(os.environ["KAFKA_BOOTSTRAP_SERVERS"])
+    counts = send_replay(producer, topic, items, rate or None)
+    duration = time.monotonic() - started
+
+    logger.info("run_id=%s event=replay_finished sent=%d delivered=%d failed=%d duration_s=%.1f",run_id, counts["sent"], counts["delivered"], counts["failed"], duration)
+    ok = counts["failed"] == 0 and counts["delivered"] == len(items)
+    return 0 if ok else 1
+
+if __name__ == "__main__":
+    raise SystemExit(main())
     
 
     

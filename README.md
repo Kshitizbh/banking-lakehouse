@@ -4,7 +4,7 @@ A local, Dockerised data platform for a fictional digital bank. Daily bank files
 
 The project is built **stage by stage**: each stage adds only the containers it needs and is finished only when it has evidence (tests, command output, row counts).
 
-> Status: **Stage 1 complete** (file-drop ingestion). Stage 2 (streaming) in progress.
+>  Status: **Stage 2 complete** (file-drop ingestion + streaming replay). Next: Stage 3 (Postgres core banking)..
 
 ---
 
@@ -19,7 +19,7 @@ flowchart LR
     end
 
     F -- "Stage 1 ✅<br/>extract_files.py" --> L[(SeaweedFS<br/>landing bucket)]
-    J -- "Stage 2 🚧<br/>replay producer" --> K[[Redpanda topic<br/>banking.transactions.raw]]
+    J -- "Stage 2 ✅<br/>replay producer" --> K[[Redpanda topic<br/>banking.transactions.raw]]
     P -. "Stage 3 (planned)<br/>incremental extract" .-> L
 
     L -. planned .-> B[Iceberg Bronze]
@@ -97,7 +97,7 @@ PYTHONPATH=src uv run python -m ingestion.extract_files   # land the daily files
 - SeaweedFS admin UI: `http://localhost:12535` (bound to localhost only)
 - Kafka API: `localhost:19092` (containers use `redpanda:9092`)
 
-
+- PYTHONPATH=src uv run python -m producers.transaction_replay   # replay events into Redpanda (run once per empty topic)
 ---
 
 ## Stage 1: file-drop ingestion (how it works)
@@ -133,6 +133,51 @@ For every CSV in `data/batch/{transactions,balances,settlements}/`:
 | Bucket contents | 90 data files + 90 markers |
 
 ---
+## Stage 2: streaming replay into Redpanda (how it works)
+
+`src/producers/transaction_replay.py` replays the recorded payment events into the topic `banking.transactions.raw`, as if the bank's payment system were sending them live.
+
+```bash
+PYTHONPATH=src uv run python -m producers.transaction_replay   # run once per empty topic
+```
+
+### Steps
+1. **Load** all 30 `transaction_events_*.jsonl` files (202,411 events), keeping each original line unchanged.
+2. **Load** the 30 `malformed_events_*.jsonl` files (90 bad lines).
+3. **Build the playlist:** every line gets an arrival time.
+   - Good events: their `event_ts`, plus a seeded random delay of up to 5 minutes for ~2% of them (network jitter).
+   - Malformed lines: a seeded random time within their file's day.
+   - Everything is sorted by arrival time → 202,501 lines in send order.
+4. **Send** each line with key = `account_id` (or no key if the line can't be parsed), at a paced rate (default 2,000 messages/second), counting confirmed deliveries.
+5. **Exit** `0` only if every line was delivered and none failed.
+
+### Design decisions
+
+| Decision | Why |
+|---|---|
+| Global sort by `event_ts` across all files | Day files are shuffled (~50% out of order) and ~4% of events are emitted 1–2 days after their business date; sorting per file would push the watermark ahead and drop the next day as "late" (decision record `docs/decisions/0001-replay-order.md`) |
+| Seeded jitter on ~2% of events (≤ 5 min) | Realistic event-time disorder for Spark's watermark to handle |
+| Malformed lines kept, at seeded random times within their day | Real sources send bad data; the pipeline must catch it (dead-letter queue) |
+| Exact duplicates kept | Real sources send duplicates; Silver dedupes on `event_id` |
+| Original line sent unchanged | `json.dumps` would rewrite the data (spacing, `20.60` → `20.6`); downstream needs the exact bytes |
+| Key = `account_id` | Same key → same partition → events for one account stay in order for fraud rules |
+| `acks=all` + `enable.idempotence=True` | Confirmed only once safely stored; network retries can't create duplicates |
+| Fixed random seed | Every replay is identical, so tests and runs are reproducible |
+
+### Evidence
+
+| Check | Result |
+|---|---|
+| Unit tests (fake producer, no Docker) | 21 passed |
+| Producer run | `sent=202501 delivered=202501 failed=0`, 101.3 s, exit 0 |
+| Redpanda high-watermarks (3 partitions) | 67,044 + 68,208 + 67,249 = **202,501** |
+| Independent consumer read-back | total **202,501**, keyless **90** |
+
+⚠️ The replay isn't idempotent across runs: running it twice doubles the topic. To start fresh:
+```bash
+docker compose exec redpanda rpk topic delete banking.transactions.raw
+docker compose exec redpanda rpk topic create banking.transactions.raw -p 3 -r 1
+```
 
 ## Dataset
 
@@ -152,7 +197,7 @@ data/
 
 - [x] **Stage 0**: project setup (uv, `.env`, `.gitignore`, Git)
 - [x] **Stage 1**: file-drop ingestion → SeaweedFS landing (tag `stage-1`)
-- [ ] **Stage 2**: Redpanda + JSONL replay producer → `banking.transactions.raw` (2a broker + topic ✅, 2b producer 🚧) 
+- [x] **Stage 2**: Redpanda + JSONL replay producer → `banking.transactions.raw` (tag `stage-2`)
 - [ ] **Stage 3**: Postgres `core_banking` + incremental (watermark) extract
 - [ ] Iceberg Bronze tables (batch + streaming)
 - [ ] Silver: cleaning, dedupe, SCD2, DLQ, watermarks
