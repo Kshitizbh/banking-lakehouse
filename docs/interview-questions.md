@@ -159,3 +159,48 @@ Idempotence only works within a single producer session, not across separate run
 **Q41. How could you make the replay safe to rerun?**
 - **Pre-flight check in `main()`:** before sending anything, read the topic's high-watermarks with the Kafka admin/consumer API. If the topic isn't empty, log `event=replay_skipped reason=topic_not_empty` and stop, unless a `--force` flag is passed.
 - **Downstream deduplication (Silver):** even if duplicates reach the raw topic and land in Bronze, Silver removes them by deduplicating on `event_id`, so fraud rules and Gold tables never double-count. It's `event_id`, not `transaction_id`, because one transaction can legitimately produce several events (for example created, then settled), each with its own `event_id`.
+
+## Database extraction (Stage 3)
+
+**Q42. Which tables do you extract fully and which incrementally, and why?**
+Rule: small tables that rarely change → full; big tables that change → incremental.
+
+| Table | Rows | Changes? | Extract | Why |
+|---|---|---|---|---|
+| transaction_types | 6 | almost never | full | copying 6 rows is cheaper than working out what changed |
+| merchant_categories | 8 | almost never | full | same |
+| branches | 40 | rarely | full | same |
+| customers | 5,000 | addresses, risk bands, status | incremental | a real bank has millions of rows and only a few change per day |
+| accounts | 8,000 | status, closures | incremental | same |
+
+Transactions don't come through this door at all: they arrive as daily files and as Kafka events.
+
+**Q43. Where do you store the watermark, and what happens if it's lost?**
+In the landing bucket, next to the data, e.g. `landing/_state/core_customers.json`, for the same reason as the Stage 1 markers.
+- **Lost or deleted:** the script thinks it has never run and extracts everything again. That gives duplicates but no data loss: the safe side, and Silver dedupes.
+- **Saved too early** (before the data is written), then a crash: the next run starts after rows that never landed, and they're lost forever.
+
+So: **write the data first, then the watermark.** It's the same pattern as the file-then-marker order in Stage 1 and the producer's exit code in Stage 2. It's the core idea of reliable pipelines.
+
+**Q44. What's the classic trap with `WHERE updated_at > watermark`, and how do you avoid it?**
+In Postgres, `now()` is the time a change *started*, not the time it was saved (committed). So a row can be stamped before the watermark but only become visible after the extract:
+
+```
+10:00:00.0  A clerk starts editing customer X → updated_at = 10:00:00 (not saved yet, invisible)
+10:00:01.0  The extract runs; the newest row it can SEE is 10:00:00 → watermark = 10:00:00
+10:00:02.0  The clerk's change is saved. Customer X: updated_at = 10:00:00
+--- next run ---
+WHERE updated_at > '10:00:00' → customer X is not > 10:00:00 → skipped forever
+```
+
+**Fix: a lookback (overlap) window.** Each run re-reads a little extra, e.g. `WHERE updated_at > watermark - 5 minutes`. Some rows get extracted twice, but a duplicate is safe (Silver dedupes), while a missed change is silent data loss. At-least-once again.
+
+**Q45. Why put an index on `updated_at` for incremental extracts?**
+Incremental extracts filter on `WHERE updated_at > watermark`. With an index, Postgres jumps straight to the recently changed rows (index scan). Without it, every extract scans the whole table (sequential scan). With millions of rows that's slow and puts heavy load on the live production database.
+
+**Q46. Why set `updated_at` with a database trigger instead of trusting the application?**
+The database is the single source of truth; applications are fallible. A new service, an emergency manual SQL fix or one forgotten code path could change a row without updating the timestamp, and the incremental pipeline would silently miss it forever. A `BEFORE UPDATE` trigger stamps every change at the storage layer, whoever made it.
+Limit: a trigger can't help with **deleted** rows: there's no row left to carry a timestamp, so watermark extracts never see deletes. Solutions: soft deletes (an `is_active` flag) or change data capture (CDC).
+
+**Q47. Why didn't the Postgres container create the `bank_admin` user, and how did you prove it?**
+Postgres only runs its setup scripts (`/docker-entrypoint-initdb.d`) when its data volume is completely empty. Docker reused an old `banking-lakehouse_postgres_data` volume from an earlier attempt (same Compose project name), so Postgres skipped initialization and never created `bank_admin` or the tables. Proof: the logs had zero "running /docker-entrypoint-initdb.d/" lines even though `.env`, the container's environment and the SQL files were all correct. After removing only that Postgres volume (not `down -v`, which would also delete the other services' data) and restarting, the logs showed both scripts running and COPY 40/8/6/5000/8000.
