@@ -42,8 +42,28 @@ services:
       retries: 5
     restart: unless-stopped
 
-
+  postgres:
+    image: postgres:18.7-alpine                       # pinned
+    container_name: postgres
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+    ports:
+      - "127.0.0.1:5432:5432"                         # laptop only
+    volumes:
+      - postgres_data:/var/lib/postgresql             # Postgres 18 data path
+      - ./docker/postgres/init:/docker-entrypoint-initdb.d:ro   # SQL run on FIRST start only
+      - ./data:/seed:ro                               # your CSVs, read-only, for the seed
+    mem_limit: 512m
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
 
 volumes:
   seaweed_data:
   redpanda_data:
+  postgres_data:
