@@ -5,7 +5,7 @@ import os
 from datetime import date
 from typing import Any
 import json
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from botocore.exceptions import ClientError
 
 import psycopg
@@ -82,3 +82,41 @@ def save_watermark(s3:Any, bucket:str, table:str, watermark: datetime) -> None:
     state = {"table": table,  "watermark": watermark.isoformat()}
     s3.put_object(Bucket=bucket, Key=watermark_key(table), Body=json.dumps(state).encode("utf-8"))
 
+INCREMENTAL_TABLES = ("customers", "accounts")
+
+
+def db_cutoff(conn: psycopg.Connection, lag: timedelta) -> datetime:
+    """The database's own clock minus the settle lag. Rows newer than this are too fresh to read."""
+    with conn.cursor() as cur:
+        cur.execute("SELECT now() - %s", (lag,))
+        return cur.fetchone()[0]
+
+
+def extract_window(conn: psycopg.Connection, table: str, since: datetime | None,
+                   until: datetime) -> tuple[list[str], list[tuple]]:
+    """Rows with since < updated_at <= until (no lower limit when since is None), oldest first."""
+    if since is None:
+        query = sql.SQL("SELECT * FROM {} WHERE updated_at <= %s ORDER BY updated_at").format(sql.Identifier(table))
+        params: tuple = (until,)
+    else:
+        query = sql.SQL("SELECT * FROM {} WHERE updated_at > %s AND updated_at <= %s ORDER BY updated_at").format(sql.Identifier(table))
+        params = (since, until)
+    with conn.cursor() as cur:
+        cur.execute(query, params)
+        columns = [col.name for col in cur.description]
+        rows = cur.fetchall()
+    return columns, rows
+
+def land_incremental_table(conn: psycopg.Connection, s3:Any, bucket: str, table: str, ingestion_date: date, run_id: str, lag: timedelta) -> tuple[str | None, int]:
+    """ Land rows changed since the last watermark, upto the settle cutoff; then move the watermark. """
+    since = read_watermark(s3, bucket, table)
+    until = db_cutoff(conn, lag)
+    columns, rows = extract_window(conn, table, since, until)
+
+    key = None
+    if rows:
+        key = build_landing_key(f"core_{table}", ingestion_date, f"{table}_{run_id}.csv")
+        s3.put_object(Bucket=bucket, Key=key, Body=rows_to_csv_bytes(columns, rows))
+
+    save_watermark(s3, bucket, table, until)
+    return key, len(rows)
