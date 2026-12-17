@@ -204,3 +204,5 @@ Limit: a trigger can't help with **deleted** rows: there's no row left to carry 
 
 **Q47. Why didn't the Postgres container create the `bank_admin` user, and how did you prove it?**
 Postgres only runs its setup scripts (`/docker-entrypoint-initdb.d`) when its data volume is completely empty. Docker reused an old `banking-lakehouse_postgres_data` volume from an earlier attempt (same Compose project name), so Postgres skipped initialization and never created `bank_admin` or the tables. Proof: the logs had zero "running /docker-entrypoint-initdb.d/" lines even though `.env`, the container's environment and the SQL files were all correct. After removing only that Postgres volume (not `down -v`, which would also delete the other services' data) and restarting, the logs showed both scripts running and COPY 40/8/6/5000/8000.
+
+**Q48. Why never build SQL with an f-string?** <br> SQL injection: text gets mixed into the command, so `"branches; DROP TABLE customers"` would run a second command. Table/column names → `sql.Identifier`; values → parameters (`%s`), sent separately from the SQL so they can never run as code.
