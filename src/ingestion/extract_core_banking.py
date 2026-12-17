@@ -8,6 +8,8 @@ from typing import Any
 import psycopg
 from psycopg import sql
 
+from ingestion.extract_files import build_landing_key
+
 REFERENCE_TABLES = ("branches", "merchant_categories", "transaction_types")
 
 
@@ -47,3 +49,11 @@ def rows_to_csv_bytes(columns: list[str], rows: list[tuple]) -> bytes:
     for row in rows:
         writer.writerow([to_csv_value(v) for v in row])
     return buffer.getvalue().encode("utf-8")
+
+def land_full_table(conn: psycopg.Connection, s3: Any, bucket: str,
+                    table: str, ingestion_date: date) -> tuple[str, int]:
+    """Extract one whole table and land it as CSV; return (key, row count)."""
+    columns, rows = extract_table(conn, table)
+    key = build_landing_key(f"ref_{table}", ingestion_date, f"{table}.csv")
+    s3.put_object(Bucket=bucket, Key=key, Body=rows_to_csv_bytes(columns, rows))
+    return key, len(rows)

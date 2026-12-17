@@ -51,6 +51,7 @@ flowchart LR
 | Containers | Docker Compose | — |
 | Streaming broker | Redpanda (Kafka API) | v26.3.1 |
 | Kafka client | confluent-kafka | 2.16.2 |
+| Source database | PostgreSQL | 18.7 |
 
 Planned: Redpanda (Kafka API), Postgres, Apache Iceberg, Spark, dbt + Trino, Airflow, Streamlit.
 
@@ -72,6 +73,7 @@ banking-lakehouse/
 │   ├── test_transaction_replay.py
 ├── docs/journal/               # day-by-day learning log + interview Q&A
 └── data/                       # source dataset (git-ignored)
+└── docker/postgres/init
 ```
 
 ---
