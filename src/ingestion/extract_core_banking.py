@@ -4,6 +4,9 @@ import io
 import os
 from datetime import date
 from typing import Any
+import json
+from datetime import date, datetime
+from botocore.exceptions import ClientError
 
 import psycopg
 from psycopg import sql
@@ -57,3 +60,25 @@ def land_full_table(conn: psycopg.Connection, s3: Any, bucket: str,
     key = build_landing_key(f"ref_{table}", ingestion_date, f"{table}.csv")
     s3.put_object(Bucket=bucket, Key=key, Body=rows_to_csv_bytes(columns, rows))
     return key, len(rows)
+
+def watermark_key(table: str) -> str:
+    """ Where one table's watermark lives in the bucket (underscore = hidden from query engines). """
+    return f"_state/core_{table}.json"
+
+
+def read_watermark(s3:Any, bucket:str, table:str) -> datetime | None:
+    """ Return the saved watermark for a table, on None if it has never been extracted. """
+    try:
+        obj = s3.get_object(Bucket=bucket, Key=watermark_key(table))
+    except ClientError as err:
+        if err.response["Error"]["Code"] in ("404", "NoSuchKey"):
+            return None
+        raise
+    state = json.loads(obj["Body"].read())
+    return datetime.fromisoformat(state["watermark"])
+
+def save_watermark(s3:Any, bucket:str, table:str, watermark: datetime) -> None:
+    """ Store the newest updated_at that has been landed for a table. """
+    state = {"table": table,  "watermark": watermark.isoformat()}
+    s3.put_object(Bucket=bucket, Key=watermark_key(table), Body=json.dumps(state).encode("utf-8"))
+
