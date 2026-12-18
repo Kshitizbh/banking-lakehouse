@@ -8,10 +8,21 @@ import json
 from datetime import date, datetime, timedelta
 from botocore.exceptions import ClientError
 
+import logging
+import time
+import uuid
+from dotenv import load_dotenv
+from common.log_config import setup_logging
+
 import psycopg
 from psycopg import sql
 
-from ingestion.extract_files import build_landing_key
+from ingestion.extract_files import (
+    build_landing_key,
+    make_s3_client,
+)
+
+logger = logging.getLogger(__name__)
 
 REFERENCE_TABLES = ("branches", "merchant_categories", "transaction_types")
 
@@ -120,3 +131,43 @@ def land_incremental_table(conn: psycopg.Connection, s3:Any, bucket: str, table:
 
     save_watermark(s3, bucket, table, until)
     return key, len(rows)
+
+def main() -> int:
+    """ Entry point: land the reference table (full) and customers/account (incremental). """
+    load_dotenv()
+    setup_logging()
+    run_id = uuid.uuid4().hex[:8]
+    ingestion_date = date.today()
+    bucket = os.environ["LANDING_BUCKET"]
+    lag = timedelta(minutes=float(os.getenv("EXTRACT_LAG_MINUTES", "5")))
+    logger.info("run_id=%s event=extract_started ingestion_date=%s lag=%s", run_id, ingestion_date, lag)
+
+    s3 = make_s3_client()
+    started = time.monotonic()
+    total_rows = 0
+    try:
+        with make_pg_connection() as conn:
+            for table in REFERENCE_TABLES:
+                key, count = land_full_table(conn, s3, bucket, table, ingestion_date)
+                logger.info("run_id=%s event=table_landed mode=full table=%s rowss=%d key=%s", run_id, table, count, key)
+                total_rows += count
+            
+            for table in INCREMENTAL_TABLES:
+                key, count = land_incremental_table(conn, s3, bucket, table, ingestion_date, run_id, lag)
+                if key is None:
+                    logger.info("run_id=%s event=table_unchanged mode=incremental table=%s rows=0", run_id, table)
+                else:
+                    logger.info("run_id=%s event=table_landed mode=incremental table=%s rows=%d key=%s", run_id, table, count, key)
+                total_rows += count
+    except Exception:
+        logger.exception("run_id=%s event=extract_failed, run_id")
+        return 1
+
+    logger.info("run_id=%s event=extract_finished rows=%d duration_s=%.1f", run_id, total_rows, time.monotonic() - started)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+                    
+

@@ -4,7 +4,7 @@ A local, Dockerised data platform for a fictional digital bank. Daily bank files
 
 The project is built **stage by stage**: each stage adds only the containers it needs and is finished only when it has evidence (tests, command output, row counts).
 
->  Status: **Stage 2 complete** (file-drop ingestion + streaming replay). Next: Stage 3 (Postgres core banking)..
+>  Status: **Stage 3 complete**  (Postgres core banking)..
 
 ---
 
@@ -52,6 +52,7 @@ flowchart LR
 | Streaming broker | Redpanda (Kafka API) | v26.3.1 |
 | Kafka client | confluent-kafka | 2.16.2 |
 | Source database | PostgreSQL | 18.7 |
+| Postgres driver | psycopg | 3 |
 
 Planned: Redpanda (Kafka API), Postgres, Apache Iceberg, Spark, dbt + Trino, Airflow, Streamlit.
 
@@ -181,6 +182,42 @@ docker compose exec redpanda rpk topic delete banking.transactions.raw
 docker compose exec redpanda rpk topic create banking.transactions.raw -p 3 -r 1
 ```
 
+---
+
+## Stage 3: core-banking extract from Postgres (how it works)
+
+`src/ingestion/extract_core_banking.py` reads the bank's live database (Postgres `core_banking`) and lands CSVs in `s3://landing`.
+
+```bash
+PYTHONPATH=src uv run python -m ingestion.extract_core_banking
+```
+
+| Tables | Mode | Lands at |
+|---|---|---|
+| branches, merchant_categories, transaction_types | **full** every run (tiny, rarely change) | `source=ref_<table>/ingestion_date=…/<table>.csv`: one snapshot per day, overwritten on same-day reruns |
+| customers, accounts | **incremental** (only changed rows) | `source=core_<table>/ingestion_date=…/<table>_<run_id>.csv`: one file per run that found changes |
+
+### Incremental extraction with a settle lag
+```
+already extracted        ← this run →           too fresh, wait
+──────────────|══════════════════════════|──────────────▶ time
+          watermark              cutoff = DB now() − lag
+```
+- `updated_at` is set by a Postgres trigger on every UPDATE and indexed.
+- Each run reads `watermark < updated_at <= cutoff`, with values passed as SQL parameters (never string-formatted).
+- Rows newer than the lag (default 5 min) wait for the next run, so changes that were still being committed aren't missed.
+- The cutoff becomes the new watermark (`_state/core_<table>.json`), saved **only after** the data is landed.
+
+### Evidence
+| Run | customers | accounts |
+|---|---|---|
+| first run | 5,000 | 8,000 |
+| no changes | 0 | 0 |
+| right after an UPDATE | 0 (too fresh) | 0 |
+| after the lag | 1 | 1 |
+
+Unit tests: 28 passed (moto for S3, monkeypatch for the database).
+
 ## Dataset
 
 A synthetic banking dataset (30 days, January 2026), kept out of Git in `data/`:
@@ -200,7 +237,7 @@ data/
 - [x] **Stage 0**: project setup (uv, `.env`, `.gitignore`, Git)
 - [x] **Stage 1**: file-drop ingestion → SeaweedFS landing (tag `stage-1`)
 - [x] **Stage 2**: Redpanda + JSONL replay producer → `banking.transactions.raw` (tag `stage-2`)
-- [ ] **Stage 3**: Postgres `core_banking` + incremental (watermark) extract
+- [x] **Stage 3**: Postgres `core_banking` + full and incremental (watermark) extract (tag `stage-3`)
 - [ ] Iceberg Bronze tables (batch + streaming)
 - [ ] Silver: cleaning, dedupe, SCD2, DLQ, watermarks
 - [ ] Gold: dbt on Trino (star schema, reconciliation)

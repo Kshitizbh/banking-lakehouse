@@ -208,3 +208,13 @@ Postgres only runs its setup scripts (`/docker-entrypoint-initdb.d`) when its da
 **Q48. Why never build SQL with an f-string?** <br> SQL injection: text gets mixed into the command, so `"branches; DROP TABLE customers"` would run a second command. Table/column names → `sql.Identifier`; values → parameters (`%s`), sent separately from the SQL so they can never run as code.
 
 **Q49. Why store the watermark as ISO text with the timezone?** <br>Postgres stores updated_at as TIMESTAMPTZ, so the watermark must carry its timezone too. If I saved a plain 2026-12-17 16:00 written in Nepal time (UTC+5:45) and it was later read as UTC, the next extract would start 5 hours 45 minutes in the wrong place: either skipping real changes (data loss) or re-reading hours of rows (duplicates). Python even refuses to compare a datetime with a timezone and one without (TypeError), which is a useful early warning. Keeping the microseconds matters too: rounding 10:00:00.123456 down to 10:00:00 re-reads rows, and rounding up could skip them. ISO text with the full precision and the offset avoids all of that.
+
+**Q50. Why does each incremental run need its own file name (customers_<run_id>.csv), when the full reference extract was happy to overwrite the same file each day?** <br> a full extract is always the whole table, so overwriting it the same day just replaces a complete copy with another complete copy. An incremental file is only a slice, and the watermark has already moved past it. If Run D had overwritten Run A's file, those 5,000 rows would be gone from landing and never extracted again: permanent, silent loss.
+
+**Q51. What happens if the extract crashes partway through?**
+Each table has its own watermark, saved only after its data is landed.
+- Crash between tables: finished tables keep their new watermark; unfinished ones restart from their old one. Nothing lost, nothing duplicated.
+- Crash after a table's file lands but before its watermark is saved: the next run re-extracts those rows into a new file. That's a duplicate (safe, Silver dedupes), never a loss.
+
+**Q52. Why one reference-table file per day, but one incremental file per run?**
+A full extract is the whole table, so overwriting the same day's file just replaces a complete copy with another complete copy, and each day keeps one snapshot. An incremental file is only a slice of changes; reusing the name would erase earlier slices, and since the watermark has already moved past them, they'd never be extracted again.
