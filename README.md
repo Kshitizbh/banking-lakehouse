@@ -55,6 +55,7 @@ flowchart LR
 | Postgres driver | psycopg | 3 |
 | Table format | Apache Iceberg | 1.12.0 |
 | Iceberg catalog | iceberg-rest-fixture | 1.10.1 |
+| Processing | Apache Spark | 4.1.4 |
 
 Planned: Redpanda (Kafka API), Postgres, Apache Iceberg, Spark, dbt + Trino, Airflow, Streamlit.
 
@@ -76,7 +77,9 @@ banking-lakehouse/
 │   ├── test_transaction_replay.py
 ├── docs/journal/               # day-by-day learning log + interview Q&A
 └── data/                       # source dataset (git-ignored)
-└── docker/postgres/init
+└── docker
+    ├── postgres/init
+    ├── spark
 ```
 
 ---

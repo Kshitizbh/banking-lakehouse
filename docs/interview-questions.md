@@ -224,3 +224,12 @@ The Iceberg REST catalog stores table namespaces and the pointer to each table's
 
 **Q54. Why did we test a restart (Step D)? What would have broken later without it?**
 We tested a restart to verify that the catalog persists its state across container reboots rather than keeping it only in memory. Without persistence, restarting Docker or your laptop would wipe all registered namespaces and table pointers—leaving your Parquet files orphaned in SeaweedFS and breaking every downstream Spark, dbt, or Streamlit query.
+
+**Q55. What is an Iceberg snapshot, and how does time travel work?**
+A snapshot is the table's state after one commit: a pointer to a manifest list, which lists manifests, which list the Parquet data files. Writes never change existing files; they add new files and a new snapshot. Time travel (`VERSION AS OF <snapshot_id>`) starts from an older snapshot, so Spark reads only the files that snapshot points to. Old files stay until snapshots are expired.
+
+**Q56. Why bake the Iceberg jars into your own Spark image?**
+Faster startup (no download each run), works offline, and every run uses exactly the same pinned versions. Downloading at startup (`--packages`) adds delay and fails if Maven Central is unreachable.
+
+**Q57. Why do many small writes cause problems in Iceberg, and how do you fix it?**
+Every write creates new data and metadata files, so frequent small writes (e.g. streaming) create thousands of tiny files and slow reads down. Fixes: compaction (rewrite small files into large ones) and snapshot expiry (delete files no snapshot needs), run as regular maintenance jobs.
