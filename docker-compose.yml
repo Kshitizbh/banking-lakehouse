@@ -63,7 +63,31 @@ services:
       retries: 10
     restart: unless-stopped
 
+  iceberg-rest:
+    image: apache/iceberg-rest-fixture:1.10.1              # pinned
+    container_name: iceberg-rest
+    environment:
+      AWS_ACCESS_KEY_ID: ${S3_ACCESS_KEY}                  # SeaweedFS credentials
+      AWS_SECRET_ACCESS_KEY: ${S3_SECRET_KEY}
+      AWS_REGION: ${AWS_REGION}
+      CATALOG_WAREHOUSE: s3://${WAREHOUSE_BUCKET}/         # where table files go
+      CATALOG_IO__IMPL: org.apache.iceberg.aws.s3.S3FileIO
+      CATALOG_S3_ENDPOINT: http://seaweedfs:8333           # container name, not localhost
+      CATALOG_S3_PATH__STYLE__ACCESS: "true"               # same path-style rule as boto3
+      CATALOG_URI: jdbc:sqlite:file:/tmp/iceberg_catalog.db   # catalog in a FILE, not memory
+      CATALOG_JDBC_USER: user
+      CATALOG_JDBC_PASSWORD: password
+    ports:
+      - "127.0.0.1:8181:8181"                              # laptop only
+    volumes:
+      - iceberg_catalog:/tmp                               # the SQLite file survives restarts
+    depends_on:
+      - seaweedfs
+    mem_limit: 512m
+    restart: unless-stopped
+
 volumes:
   seaweed_data:
   redpanda_data:
   postgres_data:
+  iceberg_catalog:

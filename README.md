@@ -53,6 +53,8 @@ flowchart LR
 | Kafka client | confluent-kafka | 2.16.2 |
 | Source database | PostgreSQL | 18.7 |
 | Postgres driver | psycopg | 3 |
+| Table format | Apache Iceberg | 1.12.0 |
+| Iceberg catalog | iceberg-rest-fixture | 1.10.1 |
 
 Planned: Redpanda (Kafka API), Postgres, Apache Iceberg, Spark, dbt + Trino, Airflow, Streamlit.
 

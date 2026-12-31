@@ -218,3 +218,9 @@ Each table has its own watermark, saved only after its data is landed.
 
 **Q52. Why one reference-table file per day, but one incremental file per run?**
 A full extract is the whole table, so overwriting the same day's file just replaces a complete copy with another complete copy, and each day keeps one snapshot. An incremental file is only a slice of changes; reusing the name would erase earlier slices, and since the watermark has already moved past them, they'd never be extracted again.
+
+**Q53. What does the catalog store, and what does SeaweedFS store?**
+The Iceberg REST catalog stores table namespaces and the pointer to each table's current metadata JSON file, while SeaweedFS stores the actual data files (Parquet) and metadata/manifest files in the warehouse bucket.
+
+**Q54. Why did we test a restart (Step D)? What would have broken later without it?**
+We tested a restart to verify that the catalog persists its state across container reboots rather than keeping it only in memory. Without persistence, restarting Docker or your laptop would wipe all registered namespaces and table pointers—leaving your Parquet files orphaned in SeaweedFS and breaking every downstream Spark, dbt, or Streamlit query.
