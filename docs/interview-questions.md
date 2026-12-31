@@ -233,3 +233,6 @@ Faster startup (no download each run), works offline, and every run uses exactly
 
 **Q57. Why do many small writes cause problems in Iceberg, and how do you fix it?**
 Every write creates new data and metadata files, so frequent small writes (e.g. streaming) create thousands of tiny files and slow reads down. Fixes: compaction (rewrite small files into large ones) and snapshot expiry (delete files no snapshot needs), run as regular maintenance jobs.
+
+**Q58. Why does one function return None for bad input while another raises an error?**
+It depends on who produced the input. `message_key()` handles events from an upstream payment system, where corrupted payloads are expected; returning None keeps the stream alive and lets the bad line reach the dead-letter queue without blocking valid transactions. `ingestion_date_from_path()` reads paths that my own ingestion code wrote in an agreed layout (`ingestion_date=YYYY-MM-DD`). A path breaking that contract means a bug or misconfiguration in my pipeline, so it fails loudly before Spark can write a batch into the wrong partition. Rule: handle expected bad data; fail fast on broken contracts.
