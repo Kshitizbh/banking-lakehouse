@@ -236,3 +236,10 @@ Every write creates new data and metadata files, so frequent small writes (e.g. 
 
 **Q58. Why does one function return None for bad input while another raises an error?**
 It depends on who produced the input. `message_key()` handles events from an upstream payment system, where corrupted payloads are expected; returning None keeps the stream alive and lets the bad line reach the dead-letter queue without blocking valid transactions. `ingestion_date_from_path()` reads paths that my own ingestion code wrote in an agreed layout (`ingestion_date=YYYY-MM-DD`). A path breaking that contract means a bug or misconfiguration in my pipeline, so it fails loudly before Spark can write a batch into the wrong partition. Rule: handle expected bad data; fail fast on broken contracts.
+
+**Q59. Why do batch jobs get their Spark session from one shared factory (`get_spark`) instead of each job building its own?**
+Connecting Spark to the lakehouse needs many exact settings: the Iceberg REST catalog URI, S3FileIO, the SeaweedFS endpoint, path-style access, the S3A connector and the UTC session timezone. Keeping them in one place (`get_spark()` plus `spark-defaults.conf`) means:
+- **No copy-paste drift:** every Bronze, Silver and Gold job connects to the same catalog and storage with identical settings, so no job breaks because it missed a setting or has a typo.
+- **One place to change:** if the catalog port changes or SeaweedFS is swapped for AWS S3, I update one file instead of every job.
+- **Consistent behaviour:** every job uses the same defaults, e.g. UTC timestamps, so times don't shift between pipeline stages.
+In my project the settings live in `spark-defaults.conf` (no secrets; credentials come from environment variables), and `get_spark()` is the single entry point every job calls.
