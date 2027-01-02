@@ -252,3 +252,9 @@ No. Both runs could read "no files loaded yet" before either commits, then load 
 
 **Q62. What's the hardest bug you've fixed, and how did you find it?**
 My Bronze job hung on its first catalog call for two days. I added step-by-step logging, used the Spark UI (no jobs, empty SQL tab) and a thread dump, which showed it was stuck before reading data. The breakthrough was reproducing it with the simplest tool: a one-line `spark-sql -e "SHOW NAMESPACES"` test, saving the full output and reading the `Caused by` line: the `spark.sql.session.timeZone` setting I'd added the day the hangs started was being read as empty, so every Spark session failed at startup. Fixing that one config line made the job run in 15 seconds. Lessons: test right after every config change, and read the full error instead of guessing.
+
+**Q63. Why is your Bronze load safe to rerun even if a previous run crashed halfway through a write?**
+Iceberg commits are atomic. Parquet files written before a crash aren't referenced by any snapshot, so the table (and its `_source_file` values) looks exactly as before the crashed run. The next run's "already loaded" check doesn't include those files, so it loads them again from scratch: nothing lost, nothing duplicated. The crash can leave orphan files in storage; they're invisible to queries and removed by Iceberg's remove-orphan-files maintenance.
+
+**Q64. Why does a rerun with no new files create no snapshot, and why does that matter?**
+When there are no new files, the job returns before writing, so nothing is committed. Empty commits on every scheduled run would pile up metadata files and snapshots, slowing query planning and adding storage calls. Skipping the write keeps the table history meaningful: one snapshot per real load.
