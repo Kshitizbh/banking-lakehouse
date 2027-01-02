@@ -243,3 +243,12 @@ Connecting Spark to the lakehouse needs many exact settings: the Iceberg REST ca
 - **One place to change:** if the catalog port changes or SeaweedFS is swapped for AWS S3, I update one file instead of every job.
 - **Consistent behaviour:** every job uses the same defaults, e.g. UTC timestamps, so times don't shift between pipeline stages.
 In my project the settings live in `spark-defaults.conf` (no secrets; credentials come from environment variables), and `get_spark()` is the single entry point every job calls.
+
+**Q60. Your Spark job seemed stuck. How did you debug it?**
+Without killing it, I checked the saved log, `docker stats` and `ps` inside the container. The Spark UI had fallen back to port 4042, which meant other Spark jobs held 4040/4041, and `ps` showed three copies of the same job competing for one container. I stopped them all, confirmed nothing had been committed (atomic Iceberg commits), and ran it once.
+
+**Q61. Is your idempotent Bronze load safe if two runs overlap?**
+No. Both runs could read "no files loaded yet" before either commits, then load the same files twice. It's safe for sequential runs, so the orchestrator must prevent overlap (e.g. Airflow `max_active_runs=1`) or the job needs a lock.
+
+**Q62. What's the hardest bug you've fixed, and how did you find it?**
+My Bronze job hung on its first catalog call for two days. I added step-by-step logging, used the Spark UI (no jobs, empty SQL tab) and a thread dump, which showed it was stuck before reading data. The breakthrough was reproducing it with the simplest tool: a one-line `spark-sql -e "SHOW NAMESPACES"` test, saving the full output and reading the `Caused by` line: the `spark.sql.session.timeZone` setting I'd added the day the hangs started was being read as empty, so every Spark session failed at startup. Fixing that one config line made the job run in 15 seconds. Lessons: test right after every config change, and read the full error instead of guessing.
